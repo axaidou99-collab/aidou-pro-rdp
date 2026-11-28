@@ -3,104 +3,93 @@ name: RDP
 on:
   workflow_dispatch:
 
+permissions:
+  actions: write
+
 jobs:
   secure-rdp:
     runs-on: windows-latest
     timeout-minutes: 360
 
     steps:
-      - name: Configure Core RDP Settings
+      - name: Restore saved files
+        uses: actions/cache/restore@v4
+        with:
+          path: C:\save
+          key: save-${{ github.run_id }}-start
+          restore-keys: save-
+
+      - name: Enable RDP
         run: |
-          # Enable Remote Desktop and disable Network Level Authentication
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' `
-                           -Name "fDenyTSConnections" -Value 0 -Force
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
-                           -Name "UserAuthentication" -Value 0 -Force
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
-                           -Name "SecurityLayer" -Value 0 -Force
-
-          # Remove any existing rule with the same name
+          New-Item -ItemType Directory -Path C:\save -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 0 -Force
           netsh advfirewall firewall delete rule name="RDP-Tailscale"
-
-          # Allow RDP only from the Tailscale network range
-          netsh advfirewall firewall add rule name="RDP-Tailscale" `
-            dir=in action=allow protocol=TCP localport=3389 remoteip=100.64.0.0/10
-
+          netsh advfirewall firewall add rule name="RDP-Tailscale" dir=in action=allow protocol=TCP localport=3389 remoteip=100.64.0.0/10
           Restart-Service -Name TermService -Force
 
-      - name: Create RDP User (no password)
+      - name: Create RDP User
         run: |
-          # Allow network logon for accounts with a blank password
-          Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' `
-                           -Name "LimitBlankPasswordUse" -Value 0 -Force
-
-          New-LocalUser -Name "RDP" -NoPassword -AccountNeverExpires
-          Add-LocalGroupMember -Group "Administrators" -Member "RDP"
-          Add-LocalGroupMember -Group "Remote Desktop Users" -Member "RDP"
-
-          if (-not (Get-LocalUser -Name "RDP")) {
-              Write-Error "User creation failed"
-              exit 1
-          }
+          net user user P@ssw0rd123 /add
+          net localgroup Administrators user /add
+          net localgroup "Remote Desktop Users" user /add
 
       - name: Install Tailscale
         run: |
-          $tsUrl = "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
-          $installerPath = Join-Path $env:TEMP "tailscale.msi"
-
-          Invoke-WebRequest -Uri $tsUrl -OutFile $installerPath
-          Start-Process msiexec.exe -ArgumentList "/i", "`"$installerPath`"", "/quiet", "/norestart" -Wait
-          Remove-Item $installerPath -Force
-
-          # Give the Tailscale service a moment to start
+          $installer = Join-Path $env:TEMP "tailscale.msi"
+          Invoke-WebRequest -Uri "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi" -OutFile $installer
+          Start-Process msiexec.exe -ArgumentList "/i", "`"$installer`"", "/quiet", "/norestart" -Wait
           Start-Sleep -Seconds 5
 
-      - name: Establish Tailscale Connection
+      - name: Connect Tailscale
         run: |
-          $ts = Join-Path $env:ProgramFiles "Tailscale"
-          $ts = Join-Path $ts "tailscale.exe"
-
+          $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
           & $ts up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname="gh-runner-$env:GITHUB_RUN_ID"
-
-          # Wait for Tailscale to assign an IP
-          $tsIP = $null
-          $retries = 0
-          while (-not $tsIP -and $retries -lt 10) {
-              $tsIP = & $ts ip -4
-              if (-not $tsIP) { Start-Sleep -Seconds 5 }
-              $retries++
+          $ip = $null
+          for ($i = 0; $i -lt 10 -and -not $ip; $i++) {
+              $ip = & $ts ip -4
+              if (-not $ip) { Start-Sleep -Seconds 5 }
           }
+          if (-not $ip) { Write-Error "Tailscale IP not assigned"; exit 1 }
+          echo "TAILSCALE_IP=$ip" >> $env:GITHUB_ENV
 
-          if (-not $tsIP) {
-              Write-Error "Tailscale IP not assigned. Exiting."
-              exit 1
-          }
-          echo "TAILSCALE_IP=$tsIP" >> $env:GITHUB_ENV
-
-      - name: Verify RDP Accessibility
-        run: |
-          Write-Host "Tailscale IP: $env:TAILSCALE_IP"
-
-          # Test locally, since testing the Tailscale IP from the same machine can fail
-          $testResult = Test-NetConnection -ComputerName localhost -Port 3389
-          if (-not $testResult.TcpTestSucceeded) {
-              Write-Error "TCP connection to RDP port 3389 failed"
-              exit 1
-          }
-          Write-Host "RDP port is listening!"
-
-      - name: Maintain Connection
+      - name: Keep Alive (part 1)
         run: |
           Write-Host ""
           Write-Host "=== RDP ACCESS ==="
           Write-Host "Address:  $env:TAILSCALE_IP"
-          Write-Host "Username: RDP"
-          Write-Host "Password: (leave empty)"
+          Write-Host "Username: user"
+          Write-Host "Password: P@ssw0rd123"
+          Write-Host "Save your files in: C:\save"
           Write-Host "=================="
-          Write-Host ""
-
-          # Keep runner active until cancelled or the 6-hour limit is reached
-          while ($true) {
-              Write-Host "[$(Get-Date)] RDP Active - cancel the workflow to terminate"
+          $start = Get-Date
+          while ((Get-Date) -lt $start.AddMinutes(335)) {
+              Write-Host "[$(Get-Date)] RDP Active"
               Start-Sleep -Seconds 300
           }
+
+      - name: Save files before restart
+        uses: actions/cache/save@v4
+        with:
+          path: C:\save
+          key: save-${{ github.run_id }}-1
+
+      - name: Start next run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run RDP --repo ${{ github.repository }} --ref ${{ github.ref_name }}
+
+      - name: Keep Alive (part 2)
+        run: |
+          $start = Get-Date
+          while ((Get-Date) -lt $start.AddMinutes(14)) {
+              Write-Host "[$(Get-Date)] Old session ending soon"
+              Start-Sleep -Seconds 60
+          }
+
+      - name: Final save
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: C:\save
+          key: save-${{ github.run_id }}-2
