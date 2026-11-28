@@ -1,4 +1,4 @@
-name: RDP
+name: slavery ... so dont copy the repo
 
 on:
   workflow_dispatch:
@@ -19,7 +19,7 @@ jobs:
           key: save-${{ github.run_id }}-start
           restore-keys: save-
 
-      - name: Enable RDP
+      - name: Enable the worst geaming setup of all time
         run: |
           New-Item -ItemType Directory -Path C:\save -Force
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0 -Force
@@ -28,7 +28,7 @@ jobs:
           netsh advfirewall firewall add rule name="RDP-Tailscale" dir=in action=allow protocol=TCP localport=3389 remoteip=100.64.0.0/10
           Restart-Service -Name TermService -Force
 
-      - name: Create RDP User
+      - name: Create this User
         run: |
           net user user P@ssw0rd123 /add
           net localgroup Administrators user /add
