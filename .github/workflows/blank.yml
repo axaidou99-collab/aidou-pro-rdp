@@ -41,10 +41,20 @@ jobs:
           Start-Process msiexec.exe -ArgumentList "/i", "`"$installer`"", "/quiet", "/norestart" -Wait
           Start-Sleep -Seconds 5
 
-      - name: Connect Tailscale
+      - name: Connect Tailscale (same identity = same IP)
         run: |
           $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
-          & $ts up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname="gh-runner-$env:GITHUB_RUN_ID"
+
+          # Restore the old Tailscale identity if we have one
+          Stop-Service Tailscale
+          if (Test-Path C:\save\.tailscale) {
+              Copy-Item C:\save\.tailscale\* C:\ProgramData\Tailscale -Recurse -Force
+          }
+          Start-Service Tailscale
+          Start-Sleep -Seconds 5
+
+          & $ts up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname="bitch"
+
           $ip = $null
           for ($i = 0; $i -lt 10 -and -not $ip; $i++) {
               $ip = & $ts ip -4
@@ -53,43 +63,6 @@ jobs:
           if (-not $ip) { Write-Error "Tailscale IP not assigned"; exit 1 }
           echo "TAILSCALE_IP=$ip" >> $env:GITHUB_ENV
 
-      - name: Keep Alive (part 1)
+      - name: Keep Alive
         run: |
-          Write-Host ""
-          Write-Host "=== RDP ACCESS ==="
-          Write-Host "Address:  $env:TAILSCALE_IP"
-          Write-Host "Username: user"
-          Write-Host "Password: P@ssw0rd123"
-          Write-Host "Save your files in: C:\save"
-          Write-Host "=================="
-          $start = Get-Date
-          while ((Get-Date) -lt $start.AddMinutes(335)) {
-              Write-Host "[$(Get-Date)] RDP Active"
-              Start-Sleep -Seconds 300
-          }
-
-      - name: Save files before restart
-        uses: actions/cache/save@v4
-        with:
-          path: C:\save
-          key: save-${{ github.run_id }}-1
-
-      - name: Start next run
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run slavery ... so dont copy the repo --repo ${{ github.repository }} --ref ${{ github.ref_name }}
-
-      - name: Keep Alive (part 2)
-        run: |
-          $start = Get-Date
-          while ((Get-Date) -lt $start.AddMinutes(14)) {
-              Write-Host "[$(Get-Date)] Old session ending soon"
-              Start-Sleep -Seconds 60
-          }
-
-      - name: Final save
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: C:\save
-          key: save-${{ github.run_id }}-2
+          Write-Host
